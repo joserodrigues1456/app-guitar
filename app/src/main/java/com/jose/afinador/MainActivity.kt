@@ -2,83 +2,171 @@ package com.jose.afinador
 
 import android.Manifest
 import android.app.Activity
+import android.content.Context
 import android.content.pm.PackageManager
-import android.graphics.Color
+import android.graphics.*
+import android.graphics.drawable.GradientDrawable
 import android.hardware.*
 import android.media.*
 import android.os.*
 import android.view.Gravity
+import android.view.View
 import android.widget.*
 import kotlin.math.*
 
+class Meter(c: Context) : View(c) {
+    var cents = 0.0; var cor = Color.GRAY; var ativo = false
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    override fun onDraw(cv: Canvas) {
+        val w = width.toFloat(); val h = height.toFloat(); val cy = h * 0.65f; val pad = 24f
+        p.style = Paint.Style.FILL; p.color = Color.rgb(38, 42, 50)
+        cv.drawRoundRect(pad, cy - 8, w - pad, cy + 8, 8f, 8f, p)
+        p.color = Color.argb(90, 76, 217, 100)
+        val zw = (w - 2 * pad) * 0.1f
+        cv.drawRoundRect(w / 2 - zw / 2, cy - 8, w / 2 + zw / 2, cy + 8, 8f, 8f, p)
+        p.color = Color.rgb(110, 117, 130); p.strokeWidth = 3f
+        for (i in -5..5) {
+            val x = w / 2 + i * (w - 2 * pad) / 10f; val len = if (i == 0) 40f else 20f
+            cv.drawLine(x, cy - len - 14, x, cy - 14, p)
+        }
+        if (ativo) {
+            val x = w / 2 + (cents.coerceIn(-50.0, 50.0) / 50.0).toFloat() * (w / 2 - pad)
+            p.color = cor; cv.drawCircle(x, cy, 22f, p)
+        }
+    }
+}
+
 class MainActivity : Activity(), SensorEventListener {
     private val notas = arrayOf("C","C#","D","D#","E","F","F#","G","G#","A","A#","B")
-    private val cordas = listOf("E2 (6ª)" to 82.41, "A2 (5ª)" to 110.0, "D3 (4ª)" to 146.83,
-        "G3 (3ª)" to 196.0, "B3 (2ª)" to 246.94, "E4 (1ª)" to 329.63)
+    private val cordas = listOf("E2" to 82.41, "A2" to 110.0, "D3" to 146.83,
+        "G3" to 196.0, "B3" to 246.94, "E4" to 329.63)
     private var alvo = 82.41
-    private lateinit var tvNota: TextView; private lateinit var tvHz: TextView
-    private lateinit var tvInfo: TextView; private lateinit var medidor: SeekBar
-    private val ui = Handler(Looper.getMainLooper())
+    private var modo = 0   // 0 parado, 1 microfone, 2 vibração
 
-    // Vibração
+    private val BG = Color.rgb(15, 17, 21)
+    private val MIC = Color.rgb(80, 160, 255)
+    private val VIB = Color.rgb(190, 130, 255)
+    private val OK = Color.rgb(76, 217, 100)
+    private val AVISO = Color.rgb(255, 170, 0)
+    private val ERRO = Color.rgb(255, 90, 80)
+
+    private lateinit var tvEstado: TextView; private lateinit var tvNota: TextView
+    private lateinit var tvHz: TextView; private lateinit var tvDica: TextView
+    private lateinit var tvInfo: TextView; private lateinit var meter: Meter
+    private lateinit var btnMic: Button; private lateinit var btnVib: Button; private lateinit var btnStop: Button
+    private val chips = mutableListOf<Button>()
+    private val ui = Handler(Looper.getMainLooper())
+    private val hist = ArrayList<Double>()
+
     private lateinit var sm: SensorManager
     private var acc: Sensor? = null
     private val ts = DoubleArray(4096); private val vx = DoubleArray(4096)
     private val vy = DoubleArray(4096); private val vz = DoubleArray(4096)
     private var n = 0; private var head = 0
     private var vibOn = false
-    // Microfone
     @Volatile private var micOn = false
     private var micThread: Thread? = null
+
+    private fun dp(v: Float) = v * resources.displayMetrics.density
+
+    private fun estilo(b: Button, ativo: Boolean, cor: Int) {
+        b.background = GradientDrawable().apply {
+            cornerRadius = dp(12f)
+            if (ativo) setColor(cor) else { setColor(Color.TRANSPARENT); setStroke(dp(1.5f).toInt(), Color.rgb(70, 76, 90)) }
+        }
+        b.setTextColor(if (ativo) Color.BLACK else Color.WHITE); b.isAllCaps = false; b.textSize = 15f
+    }
+
+    private fun txt(s: Float, cor: Int = Color.WHITE) = TextView(this).apply {
+        textSize = s; setTextColor(cor); gravity = Gravity.CENTER
+    }
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         sm = getSystemService(SENSOR_SERVICE) as SensorManager
         acc = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
-        val lay = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
-            setBackgroundColor(Color.rgb(17,17,17)); setPadding(40,100,40,40) }
-        fun tv(s: Float) = TextView(this).apply { textSize = s; setTextColor(Color.WHITE); gravity = Gravity.CENTER }
-        lay.addView(tv(26f).apply { text = "Afinador" })
-        val sp = Spinner(this).apply {
-            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, cordas.map { it.first })
-            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-                override fun onItemSelected(p: AdapterView<*>?, v: android.view.View?, i: Int, id: Long) { alvo = cordas[i].second }
-                override fun onNothingSelected(p: AdapterView<*>?) {} }
-            setBackgroundColor(Color.LTGRAY) }
-        lay.addView(sp)
-        val row = LinearLayout(this).apply { gravity = Gravity.CENTER }
-        row.addView(Button(this).apply { text = "Microfone"; setOnClickListener { iniciarMic() } })
-        row.addView(Button(this).apply { text = "Vibração"; setOnClickListener { iniciarVib() } })
-        lay.addView(row)
-        tvNota = tv(90f).apply { text = "--" }; lay.addView(tvNota)
-        tvHz = tv(18f).apply { text = "0 Hz" }; lay.addView(tvHz)
-        medidor = SeekBar(this).apply { max = 100; progress = 50; isEnabled = false; setPadding(20,60,20,60) }
-        lay.addView(medidor)
-        tvInfo = tv(14f).apply { setTextColor(Color.GRAY) }; lay.addView(tvInfo)
+
+        val lay = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setBackgroundColor(BG)
+            val m = dp(20f).toInt(); setPadding(m, dp(40f).toInt(), m, m)
+        }
+        lay.addView(txt(24f).apply { text = "Afinador"; setTypeface(typeface, Typeface.BOLD) })
+
+        // Cordas
+        val rowC = LinearLayout(this).apply { gravity = Gravity.CENTER; setPadding(0, dp(16f).toInt(), 0, 0) }
+        cordas.forEachIndexed { i, (nome, hz) ->
+            val c = Button(this).apply { text = nome; minWidth = 0; minimumWidth = 0
+                setPadding(0, 0, 0, 0) }
+            c.layoutParams = LinearLayout.LayoutParams(0, dp(46f).toInt(), 1f).apply { setMargins(4, 0, 4, 0) }
+            c.setOnClickListener { alvo = hz; hist.clear(); semSinal(); atualizarUI() }
+            chips.add(c); rowC.addView(c)
+        }
+        lay.addView(rowC)
+
+        // Modos
+        val rowM = LinearLayout(this).apply { gravity = Gravity.CENTER; setPadding(0, dp(14f).toInt(), 0, 0) }
+        btnMic = Button(this).apply { text = "Microfone"; setOnClickListener { iniciarMic() } }
+        btnVib = Button(this).apply { text = "Vibração"; setOnClickListener { iniciarVib() } }
+        btnStop = Button(this).apply { text = "Parar"; setOnClickListener { parar(); semSinal(); atualizarUI() } }
+        listOf(btnMic to 1.2f, btnVib to 1.2f, btnStop to 0.8f).forEach { (bt, w) ->
+            bt.layoutParams = LinearLayout.LayoutParams(0, dp(52f).toInt(), w).apply { setMargins(4, 0, 4, 0) }
+            rowM.addView(bt)
+        }
+        lay.addView(rowM)
+
+        tvEstado = txt(15f).apply { setPadding(0, dp(14f).toInt(), 0, 0) }; lay.addView(tvEstado)
+        tvNota = txt(110f).apply { setTypeface(typeface, Typeface.BOLD) }; lay.addView(tvNota)
+        tvHz = txt(18f, Color.LTGRAY); lay.addView(tvHz)
+        tvDica = txt(20f).apply { setPadding(0, dp(8f).toInt(), 0, 0); setTypeface(typeface, Typeface.BOLD) }; lay.addView(tvDica)
+        meter = Meter(this).apply { layoutParams = LinearLayout.LayoutParams(-1, dp(90f).toInt()) }; lay.addView(meter)
+        tvInfo = txt(13f, Color.GRAY).apply { setPadding(0, dp(10f).toInt(), 0, 0) }; lay.addView(tvInfo)
+
         val maxHz = acc?.minDelay?.takeIf { it > 0 }?.let { 1e6 / it } ?: 0.0
-        tvInfo.text = "Sensor: ${acc?.name ?: "nenhum"}\nMáx. teórico: ${maxHz.roundToInt()} Hz"
-        setContentView(lay)
+        tvInfo.text = "Sensor: ${acc?.name ?: "nenhum"} | máx. ${maxHz.roundToInt()} Hz"
+        setContentView(ScrollView(this).apply { setBackgroundColor(BG); addView(lay) })
+        semSinal(); atualizarUI()
+    }
+
+    private fun atualizarUI() {
+        estilo(btnMic, modo == 1, MIC); estilo(btnVib, modo == 2, VIB); estilo(btnStop, false, ERRO)
+        chips.forEachIndexed { i, c -> estilo(c, cordas[i].second == alvo, Color.WHITE) }
+        when (modo) {
+            1 -> { tvEstado.text = "● A ouvir (microfone)"; tvEstado.setTextColor(MIC) }
+            2 -> { tvEstado.text = "● A medir vibração - encosta o telemóvel à guitarra"; tvEstado.setTextColor(VIB) }
+            else -> { tvEstado.text = "Parado - escolhe a corda e um modo"; tvEstado.setTextColor(Color.GRAY) }
+        }
+    }
+
+    private fun semSinal() {
+        tvNota.text = "--"; tvNota.setTextColor(Color.rgb(90, 96, 110))
+        tvHz.text = "0 Hz"; tvDica.text = ""; meter.ativo = false; meter.invalidate()
     }
 
     private fun mostrar(f: Double, cents: Double) {
+        hist.add(cents); if (hist.size > 5) hist.removeAt(0)
+        val c = hist.sorted()[hist.size / 2]
         val midi = 69 + 12 * log2(f / 440); val m = midi.roundToInt()
-        tvNota.text = notas[((m % 12) + 12) % 12]
-        tvHz.text = "%.1f Hz (%+.0f cents)".format(f, cents)
-        medidor.progress = (50 + cents.coerceIn(-50.0, 50.0)).roundToInt()
-        tvNota.setTextColor(if (abs(cents) < 5) Color.GREEN else Color.rgb(255,153,0))
+        val lim = if (modo == 2) 10.0 else 5.0
+        val cor = when { abs(c) <= lim -> OK; abs(c) <= 25 -> AVISO; else -> ERRO }
+        tvNota.text = notas[((m % 12) + 12) % 12]; tvNota.setTextColor(cor)
+        tvHz.text = "%.1f Hz  (%+.0f cents)".format(f, c)
+        tvDica.text = when { abs(c) <= lim -> "Afinada!"; c < 0 -> "Muito grave: aperta a corda"; else -> "Muito aguda: afrouxa a corda" }
+        tvDica.setTextColor(cor)
+        meter.cents = c; meter.cor = cor; meter.ativo = true; meter.invalidate()
     }
 
     private fun parar() {
         micOn = false; micThread?.join(300); micThread = null
         if (vibOn) { sm.unregisterListener(this); vibOn = false }
         ui.removeCallbacksAndMessages(null)
+        modo = 0
     }
 
     // ---------- MICROFONE ----------
     private fun iniciarMic() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1); return }
-        parar(); micOn = true
+        parar(); hist.clear(); semSinal(); modo = 1; atualizarUI(); micOn = true
         micThread = Thread {
             val sr = 44100; val size = 4096
             val minB = AudioRecord.getMinBufferSize(sr, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
@@ -91,11 +179,10 @@ class MainActivity : Activity(), SensorEventListener {
                 for (i in 0 until size) fb[i] = sb[i] / 32768.0
                 val f = autoCorr(fb, sr)
                 if (f > 0) { val midi = 69 + 12 * log2(f / 440); val c = (midi - midi.roundToInt()) * 100
-                    ui.post { mostrar(f, c) } }
+                    ui.post { if (modo == 1) mostrar(f, c) } }
             }
             rec.stop(); rec.release()
         }.also { it.start() }
-        tvInfo.text = "Modo microfone ativo."
     }
 
     private fun autoCorr(b: DoubleArray, sr: Int): Double {
@@ -103,22 +190,23 @@ class MainActivity : Activity(), SensorEventListener {
         val minL = sr / 500; val maxL = sr / 60
         val c = DoubleArray(maxL + 2)
         for (l in minL..maxL + 1) { var s = 0.0; for (i in 0 until b.size - l) s += b[i] * b[i + l]; c[l] = s }
+        val mx = c.max()
         var best = -1
-        for (l in minL + 1..maxL) if (c[l] > c[l-1] && c[l] >= c[l+1] && c[l] > 0.85 * c.max()) { best = l; break }
+        for (l in minL + 1..maxL) if (c[l] > c[l-1] && c[l] >= c[l+1] && c[l] > 0.85 * mx) { best = l; break }
         if (best < 0) return -1.0
         val a = c[best-1]; val m = c[best]; val z = c[best+1]
-        val sh = (a - z) / (2 * (a - 2*m + z)).let { if (it == 0.0) 1.0 else it }  // interpolação parabólica
+        val d = 2 * (a - 2 * m + z)
+        val sh = if (d == 0.0) 0.0 else (a - z) / d
         return sr / (best + sh)
     }
 
     // ---------- VIBRAÇÃO ----------
     private fun iniciarVib() {
-        parar(); n = 0; head = 0
+        parar(); hist.clear(); semSinal(); n = 0; head = 0
         val a = acc ?: run { tvInfo.text = "Sem acelerómetro"; return }
-        sm.registerListener(this, a, 0)  // 0 µs = o mais rápido possível
-        vibOn = true
-        tvInfo.text = "Encosta o telemóvel ao corpo da guitarra e toca a corda escolhida."
-        ui.post(object : Runnable { override fun run() { if (vibOn) { analisarVib(); ui.postDelayed(this, 300) } } })
+        sm.registerListener(this, a, 2500)  // 400 Hz
+        vibOn = true; modo = 2; atualizarUI()
+        ui.post(object : Runnable { override fun run() { if (vibOn) { analisarVib(); ui.postDelayed(this, 500) } } })
     }
 
     override fun onSensorChanged(e: SensorEvent) {
@@ -129,34 +217,48 @@ class MainActivity : Activity(), SensorEventListener {
     override fun onAccuracyChanged(s: Sensor?, a: Int) {}
 
     private fun analisarVib() {
-        if (n < 60) return
+        if (n < 100) { tvInfo.text = "A recolher dados..."; return }
         val last = (head - 1 + ts.size) % ts.size
-        val idx = (0 until n).map { (head - n + it + ts.size) % ts.size }.filter { ts[last] - ts[it] <= 1.5 }
-        if (idx.size < 60) return
-        val t0 = ts[idx.first()]; val dur = ts[last] - t0; val taxa = (idx.size - 1) / dur
+        val idx = (0 until n).map { (head - n + it + ts.size) % ts.size }.filter { ts[last] - ts[it] <= 2.0 }
+        val N = idx.size
+        if (N < 100) return
+        val t0 = ts[idx.first()]; val dur = ts[last] - t0; val taxa = (N - 1) / dur
         val eixos = listOf(vx, vy, vz)
-        val med = eixos.map { ax -> idx.sumOf { ax[it] } / idx.size }
+        val med = eixos.map { ax -> idx.sumOf { ax[it] } / N }
         var rms = 0.0; eixos.forEachIndexed { k, ax -> idx.forEach { rms += (ax[it] - med[k]).pow(2) } }
-        rms = sqrt(rms / (idx.size * 3))
-        if (rms < 0.02) { tvInfo.text = "Taxa real: ${taxa.roundToInt()} Hz | sem vibração"; return }
-        // Varre ±5% à volta da corda escolhida (DFT com timestamps reais → lida com aliasing)
-        var best = alvo; var bestP = 0.0; var f = alvo * 0.95
-        while (f <= alvo * 1.05) {
-            var p = 0.0
+        rms = sqrt(rms / (N * 3))
+        if (rms < 0.005) { semSinal(); tvInfo.text = "Taxa %d Hz | sem vibração (RMS %.4f)".format(taxa.roundToInt(), rms); return }
+        val w = DoubleArray(N) { 0.5 - 0.5 * cos(2 * PI * it / (N - 1)) }
+        val fMin = alvo * 0.85; val passo = 0.1
+        val total = ((alvo * 0.30) / passo).toInt() + 1
+        val pw = DoubleArray(total)
+        for (q in 0 until total) {
+            val f = fMin + q * passo; var p = 0.0
             eixos.forEachIndexed { k, ax -> var re = 0.0; var im = 0.0
-                for (i in idx) { val ang = 2 * PI * f * (ts[i] - t0); val v = ax[i] - med[k]
+                for (j in 0 until N) { val i = idx[j]; val ang = 2 * PI * f * (ts[i] - t0); val v = (ax[i] - med[k]) * w[j]
                     re += v * cos(ang); im -= v * sin(ang) }
                 p += re * re + im * im }
-            if (p > bestP) { bestP = p; best = f }
-            f += 0.05
+            pw[q] = p
         }
-        mostrar(best, 1200 * log2(best / alvo))
-        val nyq = if (taxa / 2 > alvo) "sem aliasing" else "com correção de alias"
-        tvInfo.text = "Taxa real: ${taxa.roundToInt()} Hz | RMS %.3f | %s".format(rms, nyq)
+        var qm = 1; for (q in 1 until total - 1) if (pw[q] > pw[qm]) qm = q
+        val mediana = pw.sorted()[total / 2]
+        val razao = if (mediana > 0) pw[qm] / mediana else 0.0
+        if (razao < 8.0) {
+            semSinal()
+            tvInfo.text = "Taxa %d Hz | sinal fraco (pico %.1fx): aperta o telemóvel à guitarra e toca mais forte".format(taxa.roundToInt(), razao)
+            return
+        }
+        val a = pw[qm - 1]; val m = pw[qm]; val z = pw[qm + 1]
+        val d = a - 2 * m + z
+        val sh = if (d == 0.0) 0.0 else 0.5 * (a - z) / d
+        val fr = fMin + (qm + sh) * passo
+        mostrar(fr, 1200 * log2(fr / alvo))
+        tvInfo.text = "Taxa %d Hz | pico %.0fx | %s".format(taxa.roundToInt(), razao,
+            if (taxa / 2 > alvo) "sem aliasing" else "com correção de alias")
     }
 
     override fun onRequestPermissionsResult(c: Int, p: Array<out String>, r: IntArray) {
         if (c == 1 && r.firstOrNull() == PackageManager.PERMISSION_GRANTED) iniciarMic()
     }
-    override fun onPause() { super.onPause(); parar() }
+    override fun onPause() { super.onPause(); parar(); semSinal(); atualizarUI() }
 }
