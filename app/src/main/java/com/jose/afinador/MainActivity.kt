@@ -216,45 +216,68 @@ class MainActivity : Activity(), SensorEventListener {
     }
     override fun onAccuracyChanged(s: Sensor?, a: Int) {}
 
+    @Volatile private var calculando = false
+
     private fun analisarVib() {
+        if (calculando) return
         if (n < 100) { tvInfo.text = "A recolher dados..."; return }
         val last = (head - 1 + ts.size) % ts.size
-        val idx = (0 until n).map { (head - n + it + ts.size) % ts.size }.filter { ts[last] - ts[it] <= 2.0 }
+        val idx = (0 until n).map { (head - n + it + ts.size) % ts.size }.filter { ts[last] - ts[it] <= 3.0 }
         val N = idx.size
         if (N < 100) return
-        val t0 = ts[idx.first()]; val dur = ts[last] - t0; val taxa = (N - 1) / dur
-        val eixos = listOf(vx, vy, vz)
-        val med = eixos.map { ax -> idx.sumOf { ax[it] } / N }
-        var rms = 0.0; eixos.forEachIndexed { k, ax -> idx.forEach { rms += (ax[it] - med[k]).pow(2) } }
-        rms = sqrt(rms / (N * 3))
-        if (rms < 0.005) { semSinal(); tvInfo.text = "Taxa %d Hz | sem vibração (RMS %.4f)".format(taxa.roundToInt(), rms); return }
+        val tt = DoubleArray(N) { ts[idx[it]] - ts[idx[0]] }
+        val taxa = (N - 1) / tt[N - 1]
         val w = DoubleArray(N) { 0.5 - 0.5 * cos(2 * PI * it / (N - 1)) }
-        val fMin = alvo * 0.85; val passo = 0.1
-        val total = ((alvo * 0.30) / passo).toInt() + 1
-        val pw = DoubleArray(total)
-        for (q in 0 until total) {
-            val f = fMin + q * passo; var p = 0.0
-            eixos.forEachIndexed { k, ax -> var re = 0.0; var im = 0.0
-                for (j in 0 until N) { val i = idx[j]; val ang = 2 * PI * f * (ts[i] - t0); val v = (ax[i] - med[k]) * w[j]
-                    re += v * cos(ang); im -= v * sin(ang) }
-                p += re * re + im * im }
-            pw[q] = p
+        val ax = listOf(vx, vy, vz).map { a ->
+            val m = idx.sumOf { a[it] } / N
+            DoubleArray(N) { (a[idx[it]] - m) }
         }
-        var qm = 1; for (q in 1 until total - 1) if (pw[q] > pw[qm]) qm = q
-        val mediana = pw.sorted()[total / 2]
-        val razao = if (mediana > 0) pw[qm] / mediana else 0.0
-        if (razao < 8.0) {
-            semSinal()
-            tvInfo.text = "Taxa %d Hz | sinal fraco (pico %.1fx): aperta o telemóvel à guitarra e toca mais forte".format(taxa.roundToInt(), razao)
-            return
-        }
-        val a = pw[qm - 1]; val m = pw[qm]; val z = pw[qm + 1]
-        val d = a - 2 * m + z
-        val sh = if (d == 0.0) 0.0 else 0.5 * (a - z) / d
-        val fr = fMin + (qm + sh) * passo
-        mostrar(fr, 1200 * log2(fr / alvo))
-        tvInfo.text = "Taxa %d Hz | pico %.0fx | %s".format(taxa.roundToInt(), razao,
-            if (taxa / 2 > alvo) "sem aliasing" else "com correção de alias")
+        val rms = sqrt(ax.sumOf { a -> a.sumOf { it * it } } / (N * 3))
+        if (rms < 0.005) { semSinal(); tvInfo.text = "Taxa %d Hz | sem vibração (RMS %.4f)".format(taxa.roundToInt(), rms); return }
+        val a0 = DoubleArray(N) { ax[0][it] * w[it] }
+        val a1 = DoubleArray(N) { ax[1][it] * w[it] }
+        val a2 = DoubleArray(N) { ax[2][it] * w[it] }
+        val alvoL = alvo
+        val harm = max(1, min(4, floor(380.0 / alvoL).toInt()))
+        calculando = true
+        Thread {
+            val fMin = alvoL * 0.88; val passo = alvoL * 0.001
+            val total = 241
+            val pw = DoubleArray(total)
+            for (q in 0 until total) {
+                val f = fMin + q * passo; var p = 0.0
+                for (h in 1..harm) {
+                    val fh = f * h
+                    var r0 = 0.0; var i0 = 0.0; var r1 = 0.0; var i1 = 0.0; var r2 = 0.0; var i2 = 0.0
+                    for (j in 0 until N) {
+                        val ang = 2 * PI * fh * tt[j]; val c = cos(ang); val sn = sin(ang)
+                        r0 += a0[j] * c; i0 -= a0[j] * sn
+                        r1 += a1[j] * c; i1 -= a1[j] * sn
+                        r2 += a2[j] * c; i2 -= a2[j] * sn
+                    }
+                    p += r0 * r0 + i0 * i0 + r1 * r1 + i1 * i1 + r2 * r2 + i2 * i2
+                }
+                pw[q] = p
+            }
+            var qm = 1; for (q in 1 until total - 1) if (pw[q] > pw[qm]) qm = q
+            val mediana = pw.sorted()[total / 2]
+            val razao = if (mediana > 0) pw[qm] / mediana else 0.0
+            val a = pw[qm - 1]; val m = pw[qm]; val z = pw[qm + 1]
+            val d = a - 2 * m + z
+            val sh = if (d == 0.0) 0.0 else 0.5 * (a - z) / d
+            val fr = fMin + (qm + sh) * passo
+            ui.post {
+                calculando = false
+                if (modo != 2 || alvoL != alvo) return@post
+                if (razao < 6.0) {
+                    semSinal()
+                    tvInfo.text = "Taxa %d Hz | sinal fraco (pico %.1fx): aperta o telemóvel à guitarra e toca mais forte".format(taxa.roundToInt(), razao)
+                } else {
+                    mostrar(fr, 1200 * log2(fr / alvoL))
+                    tvInfo.text = "Taxa %d Hz | pico %.0fx | %d harmónicos | RMS %.3f".format(taxa.roundToInt(), razao, harm, rms)
+                }
+            }
+        }.start()
     }
 
     override fun onRequestPermissionsResult(c: Int, p: Array<out String>, r: IntArray) {
