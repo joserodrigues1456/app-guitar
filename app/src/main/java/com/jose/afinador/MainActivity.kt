@@ -51,6 +51,7 @@ class MainActivity : Activity(), SensorEventListener {
     )
     private var afin = 0
     private var lastIdx = -1
+    private var fixa = -1   // -1 = corda automática; 0..5 = corda fixada pelo utilizador
 
     private val BG = Color.rgb(15, 17, 21)
     private val AZUL = Color.rgb(80, 160, 255)
@@ -110,7 +111,7 @@ class MainActivity : Activity(), SensorEventListener {
         afinacoes.forEachIndexed { i, a ->
             val bt = Button(this).apply { text = a.nome; isAllCaps = false; textSize = 14f
                 setPadding(dp(14f).toInt(), 0, dp(14f).toInt(), 0)
-                setOnClickListener { afin = i; hist.clear(); lastIdx = -1; semSinal(); atualizarUI() } }
+                setOnClickListener { afin = i; hist.clear(); lastIdx = fixa; semSinal(); atualizarUI() } }
             bt.layoutParams = LinearLayout.LayoutParams(-2, dp(44f).toInt()).apply { setMargins(4, 0, 4, 0) }
             btnsAfin.add(bt); rowA.addView(bt)
         }
@@ -121,6 +122,7 @@ class MainActivity : Activity(), SensorEventListener {
         for (i in 0 until 6) {
             val t = txt(16f).apply { setTypeface(typeface, Typeface.BOLD) }
             t.layoutParams = LinearLayout.LayoutParams(0, dp(44f).toInt(), 1f).apply { setMargins(4, 0, 4, 0) }
+            t.setOnClickListener { fixa = if (fixa == i) -1 else i; hist.clear(); lastIdx = fixa; semSinal(); atualizarUI() }
             tvsCordas.add(t); rowC.addView(t)
         }
         lay.addView(rowC)
@@ -128,7 +130,7 @@ class MainActivity : Activity(), SensorEventListener {
         val rowM = LinearLayout(this).apply { gravity = Gravity.CENTER; setPadding(0, dp(14f).toInt(), 0, 0) }
         btnMic = Button(this).apply { text = "Microfone"; setOnClickListener { iniciarMic() } }
         btnVib = Button(this).apply { text = "Vibração"; setOnClickListener { iniciarVib() } }
-        btnStop = Button(this).apply { text = "Parar"; setOnClickListener { parar(); semSinal(); lastIdx = -1; atualizarUI() } }
+        btnStop = Button(this).apply { text = "Parar"; setOnClickListener { parar(); semSinal(); lastIdx = fixa; atualizarUI() } }
         listOf(btnMic to 1.2f, btnVib to 1.2f, btnStop to 0.8f).forEach { (bt, w) ->
             bt.isAllCaps = false; bt.textSize = 15f
             bt.layoutParams = LinearLayout.LayoutParams(0, dp(52f).toInt(), w).apply { setMargins(4, 0, 4, 0) }
@@ -157,7 +159,7 @@ class MainActivity : Activity(), SensorEventListener {
         estilo(btnMic, modo == 1, AZUL); estilo(btnVib, modo == 2, VIB); estilo(btnStop, false, ERRO)
         when (modo) {
             1 -> { tvEstado.text = "● A ouvir (microfone) - toca uma corda"; tvEstado.setTextColor(AZUL) }
-            2 -> { tvEstado.text = "● A medir vibração - encosta o telemóvel à guitarra e toca uma corda"; tvEstado.setTextColor(VIB) }
+            2 -> { tvEstado.text = if (fixa >= 0) "● Vibração - corda fixa: ${nomeNota(a.midi[fixa])} (toca na caixa para voltar ao automático)" else "● Vibração automática - toca numa caixa de corda para a fixar (melhor nos graves)"; tvEstado.setTextColor(VIB) }
             else -> { tvEstado.text = "Parado - escolhe a afinação e um modo"; tvEstado.setTextColor(Color.GRAY) }
         }
     }
@@ -170,7 +172,8 @@ class MainActivity : Activity(), SensorEventListener {
     private fun mostrar(f: Double) {
         val a = afinacoes[afin]
         var bi = 0; var bc = 1e9
-        a.midi.forEachIndexed { i, m -> val c = 1200 * log2(f / freq(m)); if (abs(c) < abs(bc)) { bc = c; bi = i } }
+        if (fixa >= 0) { bi = fixa; bc = 1200 * log2(f / freq(a.midi[fixa])) }
+        else a.midi.forEachIndexed { i, m -> val c = 1200 * log2(f / freq(m)); if (abs(c) < abs(bc)) { bc = c; bi = i } }
         if (bi != lastIdx) { hist.clear(); lastIdx = bi }
         hist.add(bc); if (hist.size > 5) hist.removeAt(0)
         val c = hist.sorted()[hist.size / 2]
@@ -194,7 +197,7 @@ class MainActivity : Activity(), SensorEventListener {
     private fun iniciarMic() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1); return }
-        parar(); hist.clear(); lastIdx = -1; semSinal(); micOn = true; modo = 1; atualizarUI()
+        parar(); hist.clear(); lastIdx = fixa; semSinal(); micOn = true; modo = 1; atualizarUI()
         micThread = Thread {
             val sr = 44100; val size = 4096
             val minB = AudioRecord.getMinBufferSize(sr, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
@@ -214,7 +217,7 @@ class MainActivity : Activity(), SensorEventListener {
 
     // ---------- VIBRAÇÃO ----------
     private fun iniciarVib() {
-        parar(); hist.clear(); lastIdx = -1; semSinal(); n = 0; head = 0
+        parar(); hist.clear(); lastIdx = fixa; semSinal(); n = 0; head = 0
         val a = acc ?: run { tvInfo.text = "Sem acelerómetro"; return }
         sm.registerListener(this, a, 2500)  // 400 Hz
         vibOn = true; modo = 2; atualizarUI()
@@ -232,7 +235,7 @@ class MainActivity : Activity(), SensorEventListener {
         if (calculando) return
         if (n < 100) { tvInfo.text = "A recolher dados..."; return }
         val last = (head - 1 + ts.size) % ts.size
-        val idx = (0 until n).map { (head - n + it + ts.size) % ts.size }.filter { ts[last] - ts[it] <= 3.0 }
+        val idx = (0 until n).map { (head - n + it + ts.size) % ts.size }.filter { ts[last] - ts[it] <= (if (fixa >= 0) 5.0 else 3.0) }
         val N = idx.size
         if (N < 100) return
         val tt = DoubleArray(N) { ts[idx[it]] - ts[idx[0]] }
@@ -243,12 +246,14 @@ class MainActivity : Activity(), SensorEventListener {
             DoubleArray(N) { (a[idx[it]] - m) }
         }
         val rms = sqrt(ax.sumOf { a -> a.sumOf { it * it } } / (N * 3))
-        if (rms < 0.005) { semSinal(); tvInfo.text = "Taxa %d Hz | sem vibração (RMS %.4f)".format(taxa.roundToInt(), rms); return }
+        if (rms < 0.001) { semSinal(); tvInfo.text = "Taxa %d Hz | sem vibração (RMS %.4f)".format(taxa.roundToInt(), rms); return }
         val a0 = DoubleArray(N) { ax[0][it] * w[it] }
         val a1 = DoubleArray(N) { ax[1][it] * w[it] }
         val a2 = DoubleArray(N) { ax[2][it] * w[it] }
         val afinL = afin
-        val alvos = afinacoes[afinL].midi.map { freq(it) }
+        val fixaL = fixa
+        val limiar = if (fixaL >= 0) 4.0 else 6.0
+        val alvos = if (fixaL >= 0) listOf(freq(afinacoes[afinL].midi[fixaL])) else afinacoes[afinL].midi.map { freq(it) }
         calculando = true
         Thread {
             var melhorR = 0.0; var melhorF = 0.0
@@ -283,8 +288,8 @@ class MainActivity : Activity(), SensorEventListener {
             }
             ui.post {
                 calculando = false
-                if (modo != 2 || afinL != afin) return@post
-                if (melhorR < 6.0) {
+                if (modo != 2 || afinL != afin || fixaL != fixa) return@post
+                if (melhorR < limiar) {
                     semSinal()
                     tvInfo.text = "Taxa %d Hz | sinal fraco (pico %.1fx): aperta o telemóvel à guitarra e toca mais forte".format(taxa.roundToInt(), melhorR)
                 } else {
@@ -296,7 +301,9 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     private fun autoCorr(b: DoubleArray, sr: Int): Double {
-        val rms = sqrt(b.sumOf { it * it } / b.size); if (rms < 0.01) return -1.0
+        val e0 = b.sumOf { it * it }
+        val rms = sqrt(e0 / b.size)
+        if (rms < 0.003) return -1.0                       // só ignora silêncio quase total
         val minL = sr / 500; val maxL = sr / 60
         val c = DoubleArray(maxL + 2)
         for (l in minL..maxL + 1) { var s = 0.0; for (i in 0 until b.size - l) s += b[i] * b[i + l]; c[l] = s }
@@ -304,6 +311,8 @@ class MainActivity : Activity(), SensorEventListener {
         var best = -1
         for (l in minL + 1..maxL) if (c[l] > c[l - 1] && c[l] >= c[l + 1] && c[l] > 0.85 * mx) { best = l; break }
         if (best < 0) return -1.0
+        val clareza = c[best] / (e0 * (b.size - best) / b.size)   // 1 = nota pura, 0 = ruído
+        if (clareza < 0.3) return -1.0
         val a = c[best - 1]; val m = c[best]; val z = c[best + 1]
         val d = 2 * (a - 2 * m + z)
         val sh = if (d == 0.0) 0.0 else (a - z) / d
@@ -313,5 +322,5 @@ class MainActivity : Activity(), SensorEventListener {
     override fun onRequestPermissionsResult(c: Int, p: Array<out String>, r: IntArray) {
         if (c == 1 && r.firstOrNull() == PackageManager.PERMISSION_GRANTED) iniciarMic()
     }
-    override fun onPause() { super.onPause(); parar(); semSinal(); lastIdx = -1; atualizarUI() }
+    override fun onPause() { super.onPause(); parar(); semSinal(); lastIdx = fixa; atualizarUI() }
 }
