@@ -40,7 +40,7 @@ class MainActivity : Activity(), SensorEventListener {
     private val notas = arrayOf("C","C#","D","D#","E","F","F#","G","G#","A","A#","B")
     private val cordas = listOf("E2" to 82.41, "A2" to 110.0, "D3" to 146.83,
         "G3" to 196.0, "B3" to 246.94, "E4" to 329.63)
-    private var alvo = 82.41
+    @Volatile private var alvo = 82.41
     private var modo = 0   // 0 parado, 1 microfone, 2 vibração
 
     private val BG = Color.rgb(15, 17, 21)
@@ -131,7 +131,7 @@ class MainActivity : Activity(), SensorEventListener {
         estilo(btnMic, modo == 1, MIC); estilo(btnVib, modo == 2, VIB); estilo(btnStop, false, ERRO)
         chips.forEachIndexed { i, c -> estilo(c, cordas[i].second == alvo, Color.WHITE) }
         when (modo) {
-            1 -> { tvEstado.text = "● A ouvir (microfone)"; tvEstado.setTextColor(MIC) }
+            1 -> { tvEstado.text = "● A ouvir só a corda escolhida (microfone)"; tvEstado.setTextColor(MIC) }
             2 -> { tvEstado.text = "● A medir vibração - encosta o telemóvel à guitarra"; tvEstado.setTextColor(VIB) }
             else -> { tvEstado.text = "Parado - escolhe a corda e um modo"; tvEstado.setTextColor(Color.GRAY) }
         }
@@ -174,27 +174,33 @@ class MainActivity : Activity(), SensorEventListener {
                 AudioFormat.ENCODING_PCM_16BIT, max(minB, size * 2))
             val sb = ShortArray(size); val fb = DoubleArray(size)
             rec.startRecording()
+            var lastDet = System.currentTimeMillis()
             while (micOn) {
                 var r = 0; while (r < size && micOn) r += rec.read(sb, r, size - r)
                 for (i in 0 until size) fb[i] = sb[i] / 32768.0
                 val f = autoCorr(fb, sr)
-                if (f > 0) { val midi = 69 + 12 * log2(f / 440); val c = (midi - midi.roundToInt()) * 100
+                if (f > 0) { lastDet = System.currentTimeMillis()
+                    val midi = 69 + 12 * log2(f / 440); val c = (midi - midi.roundToInt()) * 100
                     ui.post { if (modo == 1) mostrar(f, c) } }
+                else if (System.currentTimeMillis() - lastDet > 1200) ui.post { if (modo == 1) { hist.clear(); semSinal() } }
             }
             rec.stop(); rec.release()
         }.also { it.start() }
     }
 
     private fun autoCorr(b: DoubleArray, sr: Int): Double {
-        val rms = sqrt(b.sumOf { it * it } / b.size); if (rms < 0.01) return -1.0
-        val minL = sr / 500; val maxL = sr / 60
+        val rms = sqrt(b.sumOf { it * it } / b.size)
+        if (rms < 0.02) return -1.0                       // som de fundo baixo é ignorado
+        val f0 = alvo
+        val minL = max(2, (sr / (f0 * 1.15)).toInt()); val maxL = (sr / (f0 * 0.85)).toInt()
+        val e0 = b.sumOf { it * it }
         val c = DoubleArray(maxL + 2)
-        for (l in minL..maxL + 1) { var s = 0.0; for (i in 0 until b.size - l) s += b[i] * b[i + l]; c[l] = s }
-        val mx = c.max()
-        var best = -1
-        for (l in minL + 1..maxL) if (c[l] > c[l-1] && c[l] >= c[l+1] && c[l] > 0.85 * mx) { best = l; break }
-        if (best < 0) return -1.0
-        val a = c[best-1]; val m = c[best]; val z = c[best+1]
+        for (l in minL - 1..maxL + 1) { var s = 0.0; for (i in 0 until b.size - l) s += b[i] * b[i + l]; c[l] = s }
+        var best = minL
+        for (l in minL..maxL) if (c[l] > c[best]) best = l
+        if (best <= minL || best >= maxL) return -1.0     // pico na borda = não é a corda escolhida
+        if (c[best] / e0 < 0.5) return -1.0               // som pouco periódico = ruído
+        val a = c[best - 1]; val m = c[best]; val z = c[best + 1]
         val d = 2 * (a - 2 * m + z)
         val sh = if (d == 0.0) 0.0 else (a - z) / d
         return sr / (best + sh)
